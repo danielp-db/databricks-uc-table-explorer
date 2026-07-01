@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>UC Table Explorer</title>
+  <style>
+    :root {
+      --bg: #0b0f14;
+      --panel: #131a22;
+      --panel-2: #1a232d;
+      --border: #24303c;
+      --text: #e6edf3;
+      --muted: #8ba0b3;
+      --accent: #ff5c39; /* Databricks orange */
+      --accent-2: #2f6feb;
+      --ok: #3fb950;
+      --err: #f85149;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column;
+    }
+    header {
+      padding: 14px 20px; border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; gap: 12px; background: var(--panel);
+    }
+    header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+    header .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); }
+    header .meta { margin-left: auto; font-size: 12px; color: var(--muted); }
+    .layout { flex: 1; display: flex; min-height: 0; }
+    .sidebar {
+      width: 300px; border-right: 1px solid var(--border); background: var(--panel);
+      display: flex; flex-direction: column; padding: 14px; gap: 10px; overflow-y: auto;
+    }
+    .sidebar label { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+    select, input, textarea, button {
+      font-family: inherit; font-size: 13px; color: var(--text);
+      background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px;
+    }
+    select:focus, input:focus, textarea:focus { outline: none; border-color: var(--accent-2); }
+    button {
+      cursor: pointer; background: var(--accent); border: none; color: #fff; font-weight: 600;
+    }
+    button.secondary { background: var(--panel-2); border: 1px solid var(--border); color: var(--text); font-weight: 500; }
+    button:disabled { opacity: .5; cursor: not-allowed; }
+    .tables { margin-top: 6px; }
+    .tables .t {
+      padding: 7px 9px; border-radius: 6px; font-size: 13px; cursor: pointer;
+      display: flex; justify-content: space-between; align-items: center; color: var(--text);
+    }
+    .tables .t:hover { background: var(--panel-2); }
+    .tables .t small { color: var(--muted); font-size: 11px; }
+    .main { flex: 1; display: flex; flex-direction: column; min-width: 0; padding: 16px; gap: 12px; }
+    .editor { display: flex; flex-direction: column; gap: 8px; }
+    .editor textarea { width: 100%; height: 120px; resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .toolbar { display: flex; gap: 8px; align-items: center; }
+    .toolbar .status { font-size: 12px; color: var(--muted); margin-left: auto; }
+    .results { flex: 1; overflow: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
+    table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+    th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+    th { position: sticky; top: 0; background: var(--panel-2); color: var(--muted); font-weight: 600; z-index: 1; }
+    td { color: var(--text); }
+    .empty { padding: 24px; color: var(--muted); font-size: 13px; }
+    .err { color: var(--err); padding: 16px; font-size: 13px; white-space: pre-wrap; }
+    .pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--border); color: var(--muted); }
+  </style>
+</head>
+<body>
+  <header>
+    <span class="dot"></span>
+    <h1>Unity Catalog Table Explorer</h1>
+    <span class="meta" id="meta"></span>
+  </header>
+  <div class="layout">
+    <aside class="sidebar">
+      <label>Catalog</label>
+      <select id="catalog"></select>
+      <label>Schema</label>
+      <select id="schema" disabled></select>
+      <button class="secondary" id="loadTables" disabled>List Tables</button>
+      <div class="tables" id="tables"></div>
+    </aside>
+    <section class="main">
+      <div class="editor">
+        <label style="font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)">SQL Query</label>
+        <textarea id="sql" placeholder="SELECT * FROM catalog.schema.table LIMIT 100"></textarea>
+        <div class="toolbar">
+          <button id="run">Run Query</button>
+          <button class="secondary" id="clear">Clear</button>
+          <span class="status" id="status"></span>
+        </div>
+      </div>
+      <div class="results" id="results">
+        <div class="empty">Pick a catalog &amp; schema to browse tables, or run a SQL query above. Click a table to preview its first 100 rows.</div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    let currentIdentity = null;
+
+    async function api(url, opts) {
+      const res = await fetch(url, opts);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+      return data;
+    }
+
+    function setMeta() {
+      const parts = [];
+      if (currentIdentity) parts.push('auth: ' + currentIdentity);
+      $('meta').innerHTML = parts.map(p => '<span class="pill">' + p + '</span>').join(' ');
+    }
+
+    async function loadCatalogs() {
+      $('status').textContent = 'Loading catalogs...';
+      try {
+        const data = await api('/api/catalogs');
+        currentIdentity = data.identity; setMeta();
+        const sel = $('catalog');
+        sel.innerHTML = '<option value="">-- select catalog --</option>' +
+          data.catalogs.map(c => `<option value="${c}">${c}</option>`).join('');
+        $('status').textContent = data.catalogs.length + ' catalogs';
+      } catch (e) {
+        $('status').textContent = ''; showError(e.message);
+      }
+    }
+
+    async function loadSchemas(catalog) {
+      const sel = $('schema');
+      sel.disabled = true; sel.innerHTML = '<option>Loading...</option>';
+      $('loadTables').disabled = true;
+      try {
+        const data = await api('/api/schemas?catalog=' + encodeURIComponent(catalog));
+        sel.innerHTML = '<option value="">-- select schema --</option>' +
+          data.schemas.map(s => `<option value="${s}">${s}</option>`).join('');
+        sel.disabled = false;
+      } catch (e) { sel.innerHTML = '<option>error</option>'; showError(e.message); }
+    }
+
+    async function loadTables(catalog, schema) {
+      $('status').textContent = 'Loading tables...';
+      try {
+        const data = await api('/api/tables?catalog=' + encodeURIComponent(catalog) + '&schema=' + encodeURIComponent(schema));
+        const box = $('tables');
+        if (!data.tables.length) { box.innerHTML = '<div class="empty" style="padding:10px">No tables.</div>'; }
+        else {
+          box.innerHTML = data.tables.map(t =>
+            `<div class="t" data-full="${catalog}.${schema}.${t.name}"><span>${t.name}</span>${t.isTemporary ? '<small>temp</small>' : ''}</div>`
+          ).join('');
+          box.querySelectorAll('.t').forEach(el => el.addEventListener('click', () => {
+            const full = el.getAttribute('data-full');
+            $('sql').value = 'SELECT * FROM `' + full.split('.').join('`.`') + '` LIMIT 100';
+            runQuery();
+          }));
+        }
+        $('status').textContent = data.tables.length + ' tables';
+      } catch (e) { $('status').textContent = ''; showError(e.message); }
+    }
+
+    function showError(msg) {
+      $('results').innerHTML = '<div class="err">Error: ' + msg + '</div>';
+    }
+
+    function renderTable(columns, rows) {
+      if (!columns.length) { $('results').innerHTML = '<div class="empty">Query ran. No columns returned.</div>'; return; }
+      let html = '<table><thead><tr>' + columns.map(c => '<th>' + c + '</th>').join('') + '</tr></thead><tbody>';
+      html += rows.map(r => '<tr>' + r.map(v => '<td>' + (v === null ? '<span style="color:var(--muted)">NULL</span>' : String(v)) + '</td>').join('') + '</tr>').join('');
+      html += '</tbody></table>';
+      $('results').innerHTML = html;
+    }
+
+    async function runQuery() {
+      const sql = $('sql').value.trim();
+      if (!sql) return;
+      $('status').textContent = 'Running...'; $('run').disabled = true;
+      try {
+        const data = await api('/api/query', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sql, catalog: $('catalog').value || undefined, schema: $('schema').value || undefined })
+        });
+        currentIdentity = data.identity; setMeta();
+        renderTable(data.columns, data.rows);
+        $('status').textContent = data.rowCount + ' rows';
+      } catch (e) { showError(e.message); $('status').textContent = 'failed'; }
+      finally { $('run').disabled = false; }
+    }
+
+    $('catalog').addEventListener('change', (e) => {
+      const c = e.target.value;
+      $('schema').disabled = true; $('loadTables').disabled = true; $('tables').innerHTML = '';
+      if (c) loadSchemas(c);
+    });
+    $('schema').addEventListener('change', (e) => { $('loadTables').disabled = !e.target.value; });
+    $('loadTables').addEventListener('click', () => loadTables($('catalog').value, $('schema').value));
+    $('run').addEventListener('click', runQuery);
+    $('clear').addEventListener('click', () => { $('sql').value = ''; $('results').innerHTML = '<div class="empty">Cleared.</div>'; });
+    $('sql').addEventListener('keydown', (e) => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') runQuery(); });
+
+    loadCatalogs();
+  </script>
+</body>
+</html>

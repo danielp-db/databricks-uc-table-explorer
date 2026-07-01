@@ -1,0 +1,9 @@
+command: ['npm', 'run', 'start']
+
+env:
+  - name: 'NODE_ENV'
+    value: 'production'
+  # Injected from the SQL warehouse resource (resource key: sql-warehouse).
+  # Databricks sets DATABRICKS_SQL_WAREHOUSE_ID to the bound warehouse id.
+  - name: 'DATABRICKS_WAREHOUSE_ID'
+    valueFrom: 'sql-warehouse'

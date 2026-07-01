@@ -1,0 +1,16 @@
+{
+  "name": "dp-uc-table-explorer",
+  "version": "1.0.0",
+  "description": "Databricks App to browse Unity Catalog and run SQL queries via a serverless SQL Warehouse.",
+  "type": "module",
+  "main": "app.js",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node app.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2"
+  }
+}
